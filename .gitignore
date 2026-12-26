@@ -1,5 +1,10 @@
-# Third-party reference clones (no license file -> all rights reserved). Local only.
-upstream/
+# Vendored reference editors: source is tracked, runtime artefacts are not.
+upstream/react-editor/temp/
+upstream/react-editor/backend/config/last_session/
+upstream/react-editor/backend/config/settings.json
+upstream/react-editor/config/
+upstream/react-editor/.run/
+upstream/react-editor/.vite/
 
 # Working artefacts: recognition JSON and debug overlays.
 out/
