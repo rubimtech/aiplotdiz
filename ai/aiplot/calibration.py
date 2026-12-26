@@ -66,6 +66,48 @@ def build_calibration(
     }
 
 
+def build_calibration_from_anchors(
+    x_anchors: list[tuple[float, float]],
+    y_anchors: list[tuple[float, float]],
+    *,
+    x_scale: str = "linear",
+    y_scale: str = "linear",
+    name: str = "Axes",
+) -> dict:
+    """Калибровка по явным опорным точкам ``(пиксель, значение)``.
+
+    Нужна там, где рамка графика не совпадает с крайними оцифрованными делениями:
+    у диаграмм Excel поле построения часто продолжается выше последней подписи оси,
+    и привязка «верх рамки = максимум» даёт систематическую ошибку (на графиках
+    VALTEC — 10 %, потому что 100 кПа стоит на 114 px ниже верха поля).
+    """
+    if len(x_anchors) < 2:
+        raise ValueError("x axis needs two anchors")
+    if len(y_anchors) < 2:
+        raise ValueError("y axis needs two anchors")
+
+    def payload(pairs: list[tuple[float, float]], axis: str) -> dict:
+        ordered = sorted(pairs, key=lambda p: p[0])
+        out = []
+        for pos, value in (ordered[0], ordered[-1]):
+            out.append({"pixel": [pos, 0.0] if axis == "x" else [0.0, pos], "value": value})
+        return {"scale": x_scale if axis == "x" else y_scale, "ref_points": out}
+
+    return {
+        "name": name,
+        "x": payload(x_anchors, "x"),
+        "y": payload(y_anchors, "y"),
+        "source": "anchors",
+        "coords_type": "cartesian",
+        "model": "auto",
+        "axis_points": [],
+        "theta_units": "degrees",
+        "origin_radius": 0.0,
+        "scale_bar": None,
+        "bar_horizontal": False,
+    }
+
+
 class LinearAxis:
     def __init__(self, pixel_a: float, value_a: float, pixel_b: float, value_b: float):
         if abs(pixel_b - pixel_a) < 1e-9:

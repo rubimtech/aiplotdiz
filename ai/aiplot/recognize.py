@@ -6,8 +6,8 @@ import numpy as np
 
 from . import ocr
 from .axes import TickSet, find_ticks, guess_scale
-from .calibration import axis_from_ref_points, build_calibration
-from .curves import CurveCandidate, extract_curves
+from .calibration import axis_from_ref_points, build_calibration, build_calibration_from_anchors
+from .curves import CurveCandidate, Seed, extract_curves
 from .frame import PlotBox, find_plot_box
 from .imaging import decode_image, ink_mask, to_gray
 
@@ -187,6 +187,9 @@ def recognize(
     max_curves: int = 8,
     max_points: int = 120,
     mode: str = "auto",
+    x_ref: list[tuple[float, float]] | None = None,
+    y_ref: list[tuple[float, float]] | None = None,
+    seeds: list[Seed] | None = None,
 ) -> Recognition:
     bgr = decode_image(data)
     gray = to_gray(bgr)
@@ -229,9 +232,22 @@ def recognize(
         y_values = _values_from_range(y_anchor, None, y_scale)
 
     calibration = None
+    if x_ref and y_ref:
+        try:
+            calibration = build_calibration_from_anchors(
+                x_ref, y_ref, x_scale=x_scale, y_scale=y_scale
+            )
+        except ValueError as exc:
+            warnings.append(f"calibration not built: {exc}")
     has_x = any(v is not None for v in x_values)
     has_y = any(v is not None for v in y_values)
-    if has_x and has_y and len(x_anchor.positions) >= 2 and len(y_anchor.positions) >= 2:
+    if (
+        calibration is None
+        and has_x
+        and has_y
+        and len(x_anchor.positions) >= 2
+        and len(y_anchor.positions) >= 2
+    ):
         try:
             calibration = build_calibration(
                 box,
@@ -245,10 +261,11 @@ def recognize(
         except ValueError as exc:
             warnings.append(f"calibration not built: {exc}")
     elif not has_x or not has_y:
-        warnings.append("axis values unknown; curves are pushed as pixel points only")
+        if not (x_ref and y_ref):
+            warnings.append("axis values unknown; curves are pushed as pixel points only")
 
     curves = extract_curves(
-        bgr, ink, box, max_curves=max_curves, max_points=max_points, mode=mode
+        bgr, ink, box, max_curves=max_curves, max_points=max_points, mode=mode, seeds=seeds
     )
     if not curves:
         warnings.append("no curves extracted; use the editor tools")

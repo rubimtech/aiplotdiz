@@ -7,12 +7,51 @@ out/
 # Scanned charts supplied for testing. Vendor catalogue figures, not redistributable.
 in/
 
-node_modules/
+# Virtual environments
 .venv/
+venv/
+env/
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python
 __pycache__/
-*.pyc
-.pytest_cache/
+*.py[cod]
+*.pyd
+*.egg-info/
+*.egg
 dist/
 build/
-*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Environment / secrets
+.env
+.env.*
+*.pem
+*.key
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*~
 .DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+*.log
+logs/

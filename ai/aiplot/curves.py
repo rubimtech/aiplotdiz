@@ -184,6 +184,153 @@ def _hue_mask(hsv: np.ndarray, hue: int, tol: int = 8) -> np.ndarray:
     return mask > 0
 
 
+@dataclass
+class Seed:
+    """Цвет-прототип кривой: ``hex`` как напечатан, ``label`` — подпись с графика."""
+
+    hex: str
+    label: str = ""
+    tol: float = 16.0
+
+    @property
+    def bgr(self) -> tuple[int, int, int]:
+        h = self.hex.lstrip("#")
+        return int(h[4:6], 16), int(h[2:4], 16), int(h[0:2], 16)
+
+
+def _seed_lab(bgr_seed: tuple[int, int, int]) -> np.ndarray:
+    tile = np.full((16, 16, 3), bgr_seed, dtype=np.uint8)
+    return cv2.cvtColor(tile, cv2.COLOR_BGR2LAB)[8, 8].astype(np.int16)
+
+
+def _despike(
+    points: list[tuple[float, float]], *, window: int = 21, tol: float = 2.5, rounds: int = 2
+) -> list[tuple[float, float]]:
+    """Убирает точки, выбившиеся из локальной параболы.
+
+    Подписи-кружки стоят прямо на кривой: обводка кружка того же цвета, и трасса
+    на десяток колонок уходит на кольцо, а потом возвращается. Такой зигзаг виден
+    на графике как излом и портит интерполяцию между типоразмерами. Окно берётся
+    заметно шире кольца, а модель — парабола: у правого края кривые изгибаются
+    вверх, и линейная модель там принимает настоящий изгиб за выброс.
+    """
+    pts = list(points)
+    for _ in range(rounds):
+        if len(pts) < window + 3:
+            return pts
+        keep: list[tuple[float, float]] = []
+        arr = np.array(pts, dtype=float)
+        for i in range(len(arr)):
+            lo = max(0, i - window)
+            hi = min(len(arr), i + window + 1)
+            neighbours = np.concatenate([arr[lo:i], arr[i + 1 : hi]])
+            if len(neighbours) < 6:
+                keep.append(pts[i])
+                continue
+            coeffs = np.polyfit(neighbours[:, 0], neighbours[:, 1], 2)
+            residual = abs(np.polyval(coeffs, arr[i, 0]) - arr[i, 1])
+            if residual <= tol:
+                keep.append(pts[i])
+        if len(keep) == len(pts):
+            return pts
+        pts = keep
+    return pts
+
+
+def extract_seed_curves(
+    bgr: np.ndarray,
+    box: PlotBox,
+    seeds: list[Seed],
+    *,
+    max_points: int = 120,
+    max_step: int = 40,
+    gap: int = 6,
+    min_run: int = 2,
+) -> list[CurveCandidate]:
+    """По одной кривой на каждый цвет-прототип.
+
+    Кластеризация по оттенку (режим ``color``) сливает кривые близких тонов и теряет
+    серую линию, поэтому цвет задаётся явно. Три правила, без которых на реальном
+    скане из PDF ловится мусор:
+
+    - короткие серии пикселей (``min_run``) отбрасываются: на растянутом JPEG-растре
+      чёрная ось даёт цветные каймы, и по цвету кривой на ней находятся «пиксели»;
+    - стартовая колонка берётся только там, где в ней ровно одна серия, — иначе
+      первой «точкой кривой» становится подпись или кайма оси;
+    - следующая точка выбирается по предсказанию (последняя точка плюс наклон),
+      а не по близости к предыдущей: на правом краю кривые сходятся и сливаются.
+    """
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.int16)
+    x0, y0 = int(box.x0) + 4, int(box.y0) + 4
+    x1, y1 = int(box.x1) - 3, int(box.y1) - 3
+    region = lab[y0:y1, x0:x1]
+    curves: list[CurveCandidate] = []
+    for seed in seeds:
+        target = _seed_lab(seed.bgr)
+        dist = np.sqrt(np.maximum(((region - target) ** 2).sum(axis=2), 0.0))
+        mask = dist <= seed.tol
+        points: list[tuple[float, float]] = []
+        last: float | None = None
+        slope = 0.0
+        for cx in range(mask.shape[1]):
+            ys = np.flatnonzero(mask[:, cx])
+            if ys.size == 0:
+                continue
+            runs = np.split(ys, np.flatnonzero(np.diff(ys) > gap) + 1)
+            centers = [float(np.median(run)) for run in runs if len(run) >= min_run]
+            if not centers:
+                continue
+            if last is None:
+                if len(centers) != 1:
+                    continue
+                last = centers[0]
+            else:
+                predicted = last + slope
+                near = [c for c in centers if abs(c - predicted) <= max_step]
+                if not near:
+                    continue
+                if len(near) > 1:
+                    # несколько серий рядом — это либо утолщение линии, либо кольцо
+                    # подписи на кривой. Кольцо даёт два разнесённых кандидата, и
+                    # выбор любого из них рисует зигзаг; такую колонку пропускаем
+                    # и интерполируем через неё.
+                    if max(near) - min(near) > 4:
+                        continue
+                    last = float(np.mean(near))
+                else:
+                    last = near[0]
+            points.append((float(x0 + cx), float(y0 + last)))
+            if len(points) >= 6:
+                (xa, ya), (xb, yb) = points[-6], points[-1]
+                if xb != xa:
+                    slope = (yb - ya) / (xb - xa)
+        label = seed.label or f"curve {len(curves) + 1}"
+        color = seed.hex if seed.hex.startswith("#") else f"#{seed.hex}"
+        if len(points) < 8:
+            curves.append(
+                CurveCandidate(
+                    label=label,
+                    color=color,
+                    points=[],
+                    kind="annotation",
+                    warnings=[f"seed {seed.hex}: too few pixels"],
+                )
+            )
+            continue
+        smooth = _simplify(_despike(points), 0.9, max_points)
+        curves.append(
+            CurveCandidate(
+                label=label,
+                color=color,
+                points=smooth,
+                kind="seed",
+                score=float(len(points)),
+                bbox=(x0, y0, x1, y1),
+            )
+        )
+    return curves
+
+
 def extract_color_curves(
     bgr: np.ndarray,
     box: PlotBox,
@@ -608,7 +755,10 @@ def extract_curves(
     max_curves: int = 8,
     max_points: int = 120,
     mode: str = "auto",
+    seeds: list[Seed] | None = None,
 ) -> list[CurveCandidate]:
+    if seeds:
+        return extract_seed_curves(bgr, box, seeds, max_points=max_points)
     color_curves: list[CurveCandidate] = []
     if mode in ("auto", "color"):
         color_curves = extract_color_curves(bgr, box, max_curves=max_curves, max_points=max_points)
